@@ -1,6 +1,6 @@
 [project]
 name = "spidy"
-version = "0.1.0"
+version = "0.2.0"
 description = "Finance change-watcher: watches sources you name, tells you on Telegram when something real changes."
 requires-python = ">=3.11"
 dependencies = [
@@ -9,11 +9,13 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "trafilatura>=1.12",
     "pyyaml>=6.0",
+    "brotli>=1.1",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 render = ["playwright>=1.48"]
+stealth = ["curl-cffi>=0.7"]
 
 [project.scripts]
 spidy = "spidy.__main__:main"

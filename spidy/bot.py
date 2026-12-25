@@ -9,7 +9,7 @@ survives between runs on GitHub Actions' 15-minute ticks and expires after
 10 minutes of silence.
 
 Commands: /watch <url>  /list  /pause <id>  /resume <id>  /remove <id>
-          /status  /help  /cancel
+          /status  /help  /cancel  /agent <url>
 """
 from __future__ import annotations
 
@@ -31,6 +31,9 @@ STEP_TTL = timedelta(minutes=10)
 HELP = (
     "/start — set up the bot\n"
     "/watch <link> — add another source\n"
+    "/agent <link> — investigate a site (memory, assets, findings)\n"
+    "/memory [words] — what the agent remembers\n"
+    "/assets — discovered hosts and pages\n"
     "/list — your sources\n"
     "/pause <id> · /resume <id> · /remove <id>\n"
     "/status — what ran, what is due\n"
@@ -102,6 +105,31 @@ class Bot:
             self.tg.send(chat_id, "Stopped. Nothing changed.")
             return
 
+        if cmd == "/agent":
+            self._agent_cmd(chat_id, arg.strip())
+            return
+
+        if cmd == "/memory":
+            from .agent.memory import Memory
+            mem = Memory(self.state.conn)
+            rows = mem.recall(query=arg.strip() or None, limit=10)
+            if not rows:
+                self.tg.send(chat_id, "Nothing remembered yet. /agent <link>")
+            else:
+                self.tg.send(chat_id, "\n".join(f"· {r['text'][:180]}" for r in rows))
+            return
+
+        if cmd == "/assets":
+            from .agent.memory import Memory
+            mem = Memory(self.state.conn)
+            rows = mem.list_assets(limit=25)
+            if not rows:
+                self.tg.send(chat_id, "No assets discovered yet. /agent <link>")
+            else:
+                self.tg.send(chat_id, "\n".join(
+                    f"{a['kind']} · {a['status'] or '-'} · {a['url'] or a['host']}" for a in rows))
+            return
+
         if cmd == "/watch":
             if arg.strip():
                 self._got_link(chat_id, arg.strip(), {"new": True})
@@ -142,6 +170,23 @@ class Bot:
             return
 
         self.tg.send(chat_id, "Unknown command.\n" + HELP)
+
+    def _agent_cmd(self, chat_id: str, url: str) -> None:
+        if not url.startswith(("http://", "https://")):
+            self.tg.send(chat_id, "Usage: /agent <link> — I investigate it and remember what I find.")
+            return
+        self.tg.send(chat_id, f"Looking into {url} — I will report what I find.")
+        from .agent.orchestrator import Agent
+        agent = Agent(self.cfg, self.state.conn,
+                      max_intents=self.cfg.agent_max_intents,
+                      seconds=self.cfg.agent_seconds)
+        rep = agent.investigate(url)
+        lines = [f"Done: {rep.intents_done} tasks, {rep.assets} assets, {rep.observations} findings."]
+        for r in agent.memory.recall(query=url.split("//")[-1].split("/")[0], limit=6):
+            lines.append(f"· {r['text'][:180]}")
+        for n in rep.notes:
+            lines.append(f"! {n[:200]}")
+        self.tg.send(chat_id, "\n".join(lines))
 
     def _status_text(self) -> str:
         rows = self.state.list_sources()
@@ -221,17 +266,29 @@ class Bot:
 
     # ---- alerts --------------------------------------------------------
     def push_alerts(self, alerts) -> list:
-        """Send each alert to the owner. Returns the alerts that were sent."""
+        """Send each alert to the owner and remember it. Returns what was sent."""
         owner = self.cfg.owner_chat_id
         if not owner:
             log.warning("OWNER_CHAT_ID not set — cannot send")
             return []
         sent = []
+        try:
+            from .agent.orchestrator import Agent
+            agent = Agent(self.cfg, self.state.conn)
+            agent.fetcher = self.fetcher  # reuse the polite fetcher, no extra client
+        except Exception:  # noqa: BLE001
+            agent = None
         for a in alerts:
             res = self.tg.send_alert(owner, a.summary.headline, a.summary.summary, a.report_url)
             if res.get("ok"):
                 a.delivered = True
                 sent.append(a)
+                if agent is not None:
+                    try:  # every alert becomes a memory the agent can recall later
+                        agent.note_change(a.source.url, a.summary.headline,
+                                          a.summary.summary, a.summary.relevant)
+                    except Exception:  # noqa: BLE001
+                        log.exception("note_change failed")
         return sent
 
     # ---- polling -------------------------------------------------------

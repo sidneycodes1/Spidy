@@ -62,6 +62,12 @@ class Config:
     min_chars_changed: int = 40
     similarity_threshold: float = 0.98
 
+    # agent / sandbox
+    sandbox_mode: str = field(default_factory=lambda: os.getenv("SPIDY_SANDBOX_MODE", "subprocess"))
+    sandbox_timeout: int = field(default_factory=lambda: _env_int("SPIDY_SANDBOX_TIMEOUT", 30))
+    agent_max_intents: int = field(default_factory=lambda: _env_int("SPIDY_AGENT_MAX_INTENTS", 40))
+    agent_seconds: int = field(default_factory=lambda: _env_int("SPIDY_AGENT_SECONDS", 90))
+
     def ensure_dirs(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.reports_dir.mkdir(parents=True, exist_ok=True)

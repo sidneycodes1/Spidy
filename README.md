@@ -5,9 +5,9 @@ filings, indexes — and **tells you on Telegram when something real changed**:
 one headline, three lines of summary, one link to a plain white page with the
 full report on it. Nothing else, no noise.
 
-> Status: v0.1 — core pipeline, Gemini narrator, report pages, CLI and Telegram
-> bot are built. The GitHub Actions timer lives in `.github/workflows/spidy.yml`.
-> See `docs/ARCHITECTURE.md` for the design and `docs/PLAN.html` for the product.
+> Status: v0.2 — watcher plus investigation agent (memory, planner, workers,
+graphs, sandbox, stealth fetching). Design: `docs/ARCHITECTURE.md`, `docs/AGENT.md`,
+> product: `docs/PLAN.html`.
 
 ## What it does
 
@@ -74,6 +74,31 @@ repeats what it found before saving anything. Commands: `/start`, `/watch <url>`
 `/list`, `/pause <id>`, `/resume <id>`, `/remove <id>`, `/status`, `/cancel`,
 `/help`.
 
+## The agent — memory, planner, workers
+
+Spidy also has an investigation agent that remembers what it found and
+decides what to look at next. It shares the same database, so every alert the
+watcher sends becomes a memory; later investigations can recall it.
+
+```bash
+python -m spidy.agent investigate https://example.com   # plans, crawls, records
+python -m spidy.agent memory                            # what it knows, in words
+python -m spidy.agent assets                            # discovered hosts/pages/endpoints
+python -m spidy.agent coverage                          # what has not been tried yet
+python -m spidy.agent status                            # counts
+python -m spidy.agent scan <host>                       # read-only nmap/whatweb/curl if installed
+python -m spidy.agent fetch <url>                       # one stealth fetch
+```
+
+It has a **planner** (turns coverage gaps into small intents), **workers**
+(fetch, headers, links, paths, summarise), an **asset graph**, an
+**exploration graph** (intents → observations), **coverage tracking**, full
+**traffic recording** and a **sandbox runner** for read-only external tools.
+Stealth fetching gets past bot walls — real Chrome TLS fingerprint when
+`curl_cffi` is installed, rotated browser headers, cookie jars, and a
+headless-Chromium fallback for JS challenges. It never solves a CAPTCHA for
+you. Full write-up: `docs/AGENT.md`.
+
 ## Where it runs
 
 | Mode | Command | Needs | Notes |
@@ -100,8 +125,9 @@ List and number pages need CSS selectors. They live as data in `recipes/*.yaml`
 pytest
 ```
 
-The diff tests are the important ones: the diff must never invent a change.
-`test_runner.py` runs the whole pipeline with a fake fetcher — no network, no LLM.
+21 tests. The diff tests guard that diff never invents a change; `test_runner.py`
+runs the whole pipeline with a fake fetcher; `test_agent.py` covers memory,
+planner, coverage gaps and the orchestrator — all with no network and no LLM.
 
 ## Layout
 
@@ -119,7 +145,16 @@ spidy/
   bot.py        setup conversation + commands
   cron.py       one tick, for Actions
   cli.py        manual control
+  agent/
+    memory.py       memory, assets, observations, coverage, traffic, intents
+    planner.py      gaps -> intents
+    workers.py      execute one intent
+    orchestrator.py the loop, and note_change from alerts
+    stealth.py      browser-like fetching, JS-challenge fallback
+    probes.py       headers, links, tech, common paths
+    sandbox.py      read-only tools in a scratch dir / container
+    tools.py        scan_host
 recipes/        per-site selector data
-tests/          diff, extract, runner, state
+tests/          diff, extract, runner, state, agent
 .github/workflows/spidy.yml
 ```
