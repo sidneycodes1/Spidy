@@ -1,0 +1,79 @@
+name: spidy
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"      # every 15 minutes (GitHub can delay this by minutes)
+  workflow_dispatch:            # run by hand: Actions tab -> Run workflow
+
+permissions:
+  contents: write               # to commit state to `state` and reports to `gh-pages`
+
+concurrency:
+  group: spidy
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e .
+
+      - name: Restore state
+        run: |
+          mkdir -p state
+          git fetch origin state:state 2>/dev/null || true
+          if git show-ref --verify --quiet refs/heads/state; then
+            git --work-tree=state checkout state -- . 2>/dev/null || true
+          fi
+
+      - name: Run one tick
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          OWNER_CHAT_ID: ${{ secrets.OWNER_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.0-flash' }}
+          SPIDY_USER_AGENT: ${{ vars.SPIDY_USER_AGENT || 'Spidy/0.1 (sidneycodes1 sidney@example.com)' }}
+          SPIDY_DB: state/spidy.db
+          SPIDY_REPORTS: state/r
+          SPIDY_REPORT_BASE_URL: https://sidneycodes1.github.io/Spidy/r/
+        run: python -m spidy.cron
+
+      - name: Save state back
+        run: |
+          git config user.name "spidy-bot"
+          git config user.email "spidy@users.noreply.github.com"
+          [ -d state ] || exit 0
+          git fetch origin state:state 2>/dev/null || true
+          git add state || true
+          if git diff --cached --quiet; then echo "no state change"; exit 0; fi
+          git stash push -m spidy-state -- state
+          git checkout state 2>/dev/null || git checkout --orphan state
+          git stash pop || true
+          git add -A
+          git commit -m "state: $(date -u +%FT%TZ)" || true
+          git push origin state
+
+      - name: Publish reports to gh-pages
+        run: |
+          [ -d state/r ] || exit 0
+          if [ -z "$(ls -A state/r 2>/dev/null)" ]; then echo "no reports"; exit 0; fi
+          git config user.name "spidy-bot"
+          git config user.email "spidy@users.noreply.github.com"
+          git fetch origin gh-pages:gh-pages 2>/dev/null || true
+          git checkout gh-pages 2>/dev/null || git checkout --orphan gh-pages
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          mkdir -p r
+          cp -f state/r/*.html r/ 2>/dev/null || git checkout state -- state/r 2>/dev/null || true
+          git add r
+          git diff --cached --quiet && { echo "no report change"; exit 0; }
+          git commit -m "reports: $(date -u +%FT%TZ)" || true
+          git push origin gh-pages
