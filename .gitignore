@@ -1,0 +1,16 @@
+# secrets
+.env
+
+# runtime state (the DB lives on the `state` branch in CI, and under ~/.spidy locally)
+state/
+data/
+reports/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
