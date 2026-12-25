@@ -6,7 +6,7 @@ Flow (docs/ARCHITECTURE.md §4):
 
 State lives in the chat table as (step, draft_json), so a half-finished setup
 survives between runs on GitHub Actions' 15-minute ticks and expires after
-10 minutes of silence.
+35 minutes of silence (more than one tick, so a slow tick cannot break it).
 
 Commands: /watch <url>  /list  /pause <id>  /resume <id>  /remove <id>
           /status  /help  /cancel  /agent <url>
@@ -26,7 +26,7 @@ from .state import State
 
 log = logging.getLogger("spidy.bot")
 
-STEP_TTL = timedelta(minutes=10)
+STEP_TTL = timedelta(minutes=35)
 
 HELP = (
     "/start — set up the bot\n"
@@ -83,6 +83,11 @@ class Bot:
         if step == "confirm":
             self._got_confirm(chat_id, text, draft)
             return
+        if step == "recipe":
+            draft["recipe"] = text.strip() or None
+            self.state.set_chat(chat_id, "confirm", draft)
+            self.tg.send(chat_id, f"Confirm?\n{self._describe(draft)}\nSend 'yes' to save, anything else to cancel.")
+            return
         self.tg.send(chat_id, "Send /start to set up, or /watch <link> to add a source.")
 
     # ---- commands ------------------------------------------------------
@@ -92,8 +97,16 @@ class Bot:
 
         if cmd == "/start":
             self.state.set_chat(chat_id, "link", {"new": True})
+            extra = ""
+            if not self.cfg.owner_chat_id:
+                # first /start claims the bot; put this number in OWNER_CHAT_ID
+                first = self.state.get_kv("claim_chat")
+                if first in (None, chat_id):
+                    self.state.set_kv("claim_chat", chat_id)
+                    extra = (f"\n\nYour chat id is {chat_id}. Set it as OWNER_CHAT_ID so only you "
+                             "can use me; until then I answer whoever finds me.")
             self.tg.send(chat_id, "Spidy here. I watch sources and tell you when something changes.\n\n"
-                                  "First: paste the link you want me to watch.")
+                                  "First: paste the link you want me to watch." + extra)
             return
 
         if cmd == "/help":
@@ -215,20 +228,28 @@ class Bot:
             "article": "a single page of text",
         }.get(kind, kind)
         draft.update({"new": True, "url": url, "kind": kind})
+        if kind == "list" and not ex.note.startswith("auto") and not ex.items:
+            # a list page nobody has a recipe for: ask for one rather than save a dead source
+            self.state.set_chat(chat_id, "recipe", draft)
+            self.tg.send(chat_id, "I read it as a list page but could not pick out the items — "
+                                  "it needs a recipe (recipes/<name>.yaml). Send the recipe name, "
+                                  "or 'none' to save it anyway.")
+            return
         self.state.set_chat(chat_id, "interval", draft)
         self.tg.send(chat_id, f"Read it: {kind_txt}.\n\nHow often should I check? Send minutes, e.g. 60, "
                               f"or 'default' for {self.cfg.default_interval_min}.")
 
     def _got_interval(self, chat_id: str, text: str, draft: dict) -> None:
-        t = text.strip().lower().replace("mins", "").replace("min", "").replace("m", "").strip()
+        t = text.strip().lower()
         if t in ("default", ""):
             n = self.cfg.default_interval_min
         else:
-            try:
-                n = int(float(t))
-            except ValueError:
+            import re
+            m = re.match(r"^(\d+(?:\.\d+)?)", t)
+            if not m:
                 self.tg.send(chat_id, "Send minutes, e.g. 60, or 'default'.")
                 return
+            n = int(float(m.group(1)))
         n = max(self.cfg.min_interval_min, min(self.cfg.max_interval_min, n))
         draft["interval_min"] = n
         self.state.set_chat(chat_id, "filter", draft)
@@ -245,7 +266,8 @@ class Bot:
         return (f"· source: {d.get('url')}\n"
                 f"· kind: {d.get('kind')}\n"
                 f"· every {d.get('interval_min')} min\n"
-                f"· filter: {d.get('filter_prompt') or 'everything'}")
+                f"· filter: {d.get('filter_prompt') or 'everything'}" +
+                (f"\n· recipe: {d['recipe']}" if d.get("recipe") else ""))
 
     def _got_confirm(self, chat_id: str, text: str, draft: dict) -> None:
         if text.strip().lower() not in ("yes", "y", "ok", "confirm", "save"):
@@ -254,15 +276,54 @@ class Bot:
             return
         url = draft.get("url")
         if url and not self.state.get_source_by_url(url):
+            recipe = draft.get("recipe")
+            if recipe and recipe.lower() == "none":
+                recipe = None
+            if recipe:
+                from .extract import load_recipe
+                if not load_recipe(recipe):
+                    self.tg.send(chat_id, f"No recipe called {recipe} in recipes/. Send /watch again.")
+                    self.state.set_chat(chat_id, None, {})
+                    return
             sid = self.state.add_source(
                 url, draft.get("kind", "article"), int(draft.get("interval_min", 60)),
-                recipe=None, render=False, filter_prompt=draft.get("filter_prompt"))
+                recipe=recipe, render=False, filter_prompt=draft.get("filter_prompt"))
             self.state.set_chat(chat_id, None, {})
             self.tg.send(chat_id, f"Saved as source {sid}. I'll check it every {draft.get('interval_min')} min "
                                   "and message you when something changes.")
         else:
             self.state.set_chat(chat_id, None, {})
             self.tg.send(chat_id, "That link is already on your list.")
+
+    def push_pending(self) -> int:
+        """Retry alerts Telegram did not accept on an earlier tick (down, or token not set yet)."""
+        owner = self.cfg.owner_chat_id
+        if not owner:
+            return 0
+        sent = 0
+        for row in self.state.unsent_alerts(limit=10):
+            url = None
+            if row["report_id"]:
+                url = self.cfg.report_base_url.rstrip("/") + "/" + row["report_id"] + ".html"
+            res = self.tg.send_alert(owner, row["headline"] or "", row["summary"] or "", url)
+            if res.get("ok"):
+                self.state.mark_alert_sent(row["id"])
+                sent += 1
+            else:
+                break  # Telegram still unhappy; leave the rest for next tick
+        return sent
+
+    def push_notices(self, notices) -> list[str]:
+        """Tell the owner about things that are not a change: paused source, etc."""
+        owner = self.cfg.owner_chat_id
+        sent: list[str] = []
+        for n in notices or []:
+            if not owner:
+                log.warning("OWNER_CHAT_ID not set — cannot send notice: %s", n)
+                continue
+            if self.tg.send(owner, n).get("ok"):
+                sent.append(n)
+        return sent
 
     # ---- alerts --------------------------------------------------------
     def push_alerts(self, alerts) -> list:
@@ -283,6 +344,8 @@ class Bot:
             if res.get("ok"):
                 a.delivered = True
                 sent.append(a)
+                if a.alert_id is not None:
+                    self.state.mark_alert_sent(a.alert_id)
                 if agent is not None:
                     try:  # every alert becomes a memory the agent can recall later
                         agent.note_change(a.source.url, a.summary.headline,
@@ -295,6 +358,14 @@ class Bot:
     def poll_once(self, poll_timeout: int = 25) -> int:
         """Read and answer pending updates. Returns how many were handled."""
         n = 0
+        # the Telegram offset lives in the DB, not in memory: on Actions each tick
+        # is a fresh process, and without it old commands replay every 15 minutes.
+        saved = self.state.get_kv("tg_offset")
+        if saved:
+            try:
+                self.tg._offset = max(self.tg._offset, int(saved))
+            except ValueError:
+                pass
         for u in self.tg.updates(poll_timeout=poll_timeout):
             msg = u.get("message") or {}
             chat_id = str((msg.get("chat") or {}).get("id", ""))
@@ -309,6 +380,8 @@ class Bot:
                 log.exception("handle crashed")
                 self.tg.send(chat_id, "Something went wrong handling that.")
             n += 1
+        if self.tg._offset:
+            self.state.set_kv("tg_offset", str(self.tg._offset))
         return n
 
 
@@ -318,12 +391,16 @@ def run_bot(cfg: Config, state: State) -> None:
     bot = Bot(cfg, state)
     runner = Runner(cfg, state, fetcher=bot.fetcher)
     log.info("spidy bot loop started")
+    if cfg.owner_chat_id:
+        bot.push_pending()
     while True:
         try:
             bot.poll_once(poll_timeout=25)
             alerts = runner.run_once()
             if alerts:
                 bot.push_alerts(alerts)
+            if runner.notices:
+                bot.push_notices(runner.notices)
         except Exception:  # noqa: BLE001
             log.exception("loop error")
             time.sleep(5)
