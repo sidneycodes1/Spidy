@@ -21,7 +21,12 @@ class Telegram:
         self._offset = 0
 
     def call(self, method: str, **params: Any) -> dict:
-        r = httpx.post(API.format(token=self.token, method=method), json=params, timeout=self.timeout)
+        try:
+            r = httpx.post(API.format(token=self.token, method=method), json=params,
+                           timeout=self.timeout)
+        except Exception as e:  # noqa: BLE001 — network hiccup must not kill the tick
+            log.warning("telegram %s unreachable: %s", method, type(e).__name__)
+            return {"ok": False, "description": str(e)[:200]}
         try:
             data = r.json()
         except Exception:  # noqa: BLE001
@@ -46,7 +51,9 @@ class Telegram:
 
     def send_alert(self, chat_id: str | int, headline: str, summary: str,
                    url: str | None) -> dict:
-        text = f"*{headline}*\n{summary}"
+        # Telegram Markdown breaks on stray _ * ` [ — escape the lot, or no parse_mode.
+        esc = lambda s: s.replace("_", "\\_").replace("*", "\\*").replace("`", "\\`").replace("[", "\\[")
+        text = f"*{esc(headline)}*\n{esc(summary)}"
         if url:
             text += f"\n\n{url}"
         return self.call("sendMessage", chat_id=str(chat_id), text=text[:4090],

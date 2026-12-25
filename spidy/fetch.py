@@ -45,8 +45,9 @@ class Fetcher:
         )
         self._last_hit: dict[str, float] = {}
         self._locks: dict[str, threading.Lock] = {}
-        self._robots: dict[str, RobotFileParser | None] = {}
+        self._robots: dict[str, tuple[float, RobotFileParser | None]] = {}
         self._robots_lock = threading.Lock()
+        self._robots_ttl_s = 3600.0
 
     # ---- politeness ----------------------------------------------------
     def _host(self, url: str) -> str:
@@ -62,15 +63,20 @@ class Fetcher:
             self._last_hit[host] = time.monotonic()
 
     def _robots_for(self, base: str) -> RobotFileParser | None:
+        now = time.monotonic()
         with self._robots_lock:
-            if base in self._robots:
-                return self._robots[base]
+            hit = self._robots.get(base)
+            if hit and now - hit[0] < self._robots_ttl_s:
+                return hit[1]
         rp = RobotFileParser()
         rp.set_url(base.rstrip("/") + "/robots.txt")
         try:
+            self._wait_turn(urlparse(base).netloc.lower())   # robots.txt is polite too
             r = self._client.get(base.rstrip("/") + "/robots.txt", timeout=10)
             if r.status_code == 200:
                 rp.parse(r.text.splitlines())
+            elif r.status_code in (401, 403):
+                rp.parse(["User-agent: *", "Disallow: /"])   # RFC 9309: guarded -> stay out
             else:
                 # no robots.txt -> everything allowed
                 rp.parse([])
@@ -78,7 +84,7 @@ class Fetcher:
             log.debug("robots fetch failed for %s: %s", base, e)
             rp.parse([])
         with self._robots_lock:
-            self._robots[base] = rp
+            self._robots[base] = (now, rp)
         return rp
 
     def allowed(self, url: str) -> bool:
@@ -127,6 +133,10 @@ class Fetcher:
                                        final_url=str(r.url))
                 if r.status_code in (429, 500, 502, 503, 504):
                     last_err = f"HTTP {r.status_code}"
+                    # 429s often say how long to wait; obey it instead of guessing
+                    ra = r.headers.get("Retry-After", "")
+                    if ra.strip().isdigit():
+                        last_err += f" (retry after {ra}s)"
                 else:
                     # 404, 410, 403 ...: no point retrying
                     return FetchResult(status=r.status_code, error=f"HTTP {r.status_code}",
@@ -147,6 +157,7 @@ class Fetcher:
             return FetchResult(status=0, error="playwright not installed (pip install 'spidy[render]' && playwright install chromium)")
         if not self.allowed(url):
             return FetchResult(status=0, error="blocked by robots.txt")
+        self._wait_turn(self._host(url))
         try:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(headless=True)

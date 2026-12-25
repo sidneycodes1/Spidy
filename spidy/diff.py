@@ -44,18 +44,21 @@ def _hash(s: str) -> str:
 
 
 def diff_items(old: dict[str, str | None], new_items: list[Item],
-               min_chars: int = 10) -> DiffResult:
-    """old: item_id -> title_hash."""
+               min_chars: int = 10, old_titles: dict[str, str] | None = None) -> DiffResult:
+    """old: item_id -> title_hash. old_titles: item_id -> last title, for the report."""
     res = DiffResult()
+    old_titles = old_titles or {}
     for it in new_items:
         if it.id not in old:
             res.new_items.append(it)
         elif old[it.id] and old[it.id] != it.title_hash:
-            res.changed_items.append((it, ""))  # old title filled in by caller if wanted
+            res.changed_items.append((it, old_titles.get(it.id, "")))
     res.changed = bool(res.new_items or res.changed_items)
     if res.changed:
+        # the new title hash is part of the key: A->B then B->C are two different
+        # changes and the second must not be debounced away by the first.
         key = "|".join(sorted(i.id for i in res.new_items) +
-                       sorted(i.id for i, _ in res.changed_items))
+                       [f"{i.id}:{i.title_hash}" for i, _ in res.changed_items])
         res.change_hash = _hash(key)
     return res
 
@@ -85,8 +88,12 @@ def diff_text(old_text: str, new_text: str, min_chars: int = 40,
     whole_a = " ".join(a)
     whole_b = " ".join(b)
     ratio = difflib.SequenceMatcher(None, whole_a, whole_b, autojunk=False).ratio()
-    if changed_chars < min_chars or ratio > similarity_threshold:
+    if changed_chars < min_chars:
         # noise: too small to be a real change
+        return res
+    # a near-identical ratio only means "formatting shuffles the same text" for a
+    # long document; for a short page a real edit can sit above 98% similarity.
+    if ratio > similarity_threshold and len(whole_a) > 2000:
         return res
 
     res.added_lines, res.removed_lines = add, rem

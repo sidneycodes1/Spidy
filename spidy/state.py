@@ -9,7 +9,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -59,11 +59,17 @@ CREATE TABLE IF NOT EXISTS alerts (
     summary TEXT,
     matched INTEGER,
     report_id TEXT,
-    diff_hash TEXT
+    diff_hash TEXT,
+    sent INTEGER NOT NULL DEFAULT 0,   -- 1 once Telegram accepted it
+    notified INTEGER NOT NULL DEFAULT 0 -- 1 once the owner was told (or no push channel)
 );
 CREATE TABLE IF NOT EXISTS budget (
     day TEXT PRIMARY KEY,
     gemini_calls INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value TEXT
 );
 CREATE TABLE IF NOT EXISTS chat (
     chat_id TEXT PRIMARY KEY,
@@ -183,7 +189,11 @@ class State:
         self.conn.commit()
 
     def set_paused(self, source_id: int, paused: bool) -> None:
-        self.update_source(source_id, paused=int(paused))
+        if paused:
+            self.update_source(source_id, paused=1)
+        else:
+            # resuming gives the source a fresh three strikes
+            self.update_source(source_id, paused=0, fail_count=0, last_error=None)
 
     def remove_source(self, source_id: int) -> None:
         self.conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
@@ -245,14 +255,33 @@ class State:
 
     # ---- alerts / budget / chat ----------------------------------------
     def add_alert(self, source_id: int, headline: str, summary: str,
-                  matched: bool, report_id: str | None, diff_hash: str | None) -> int:
+                  matched: bool, report_id: str | None, diff_hash: str | None,
+                  sent: int = 0) -> int:
+        # sent=1 is for alerts that will never be pushed (off-topic, stored only)
         cur = self.conn.execute(
-            "INSERT INTO alerts (source_id, created_at, headline, summary, matched, report_id, diff_hash) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (source_id, utcnow(), headline, summary, int(matched), report_id, diff_hash),
+            "INSERT INTO alerts (source_id, created_at, headline, summary, matched, report_id, "
+            "diff_hash, sent) VALUES (?,?,?,?,?,?,?,?)",
+            (source_id, utcnow(), headline, summary, int(matched), report_id, diff_hash,
+             int(sent)),
         )
         self.conn.commit()
         return int(cur.lastrowid)
+
+    def unsent_alerts(self, limit: int = 10) -> list[sqlite3.Row]:
+        """Alerts created but never delivered (Telegram was down or unset)."""
+        return self.conn.execute(
+            "SELECT a.*, s.url AS source_url FROM alerts a JOIN sources s ON s.id=a.source_id "
+            "WHERE a.sent=0 ORDER BY a.id LIMIT ?", (limit,)).fetchall()
+
+    def mark_alert_sent(self, alert_id: int) -> None:
+        self.conn.execute("UPDATE alerts SET sent=1 WHERE id=?", (alert_id,))
+        self.conn.commit()
+
+    def prune_old_alerts(self, keep_days: int = 14) -> None:
+        """delivered alerts older than keep_days go, so diff hashes can be reused."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).isoformat(timespec="seconds")
+        self.conn.execute("DELETE FROM alerts WHERE sent=1 AND created_at < ?", (cutoff,))
+        self.conn.commit()
 
     def recent_diff_seen(self, source_id: int, diff_hash: str) -> bool:
         row = self.conn.execute(
@@ -271,6 +300,16 @@ class State:
             "gemini_calls = gemini_calls + 1",
             (day,),
         )
+        self.conn.commit()
+
+    def get_kv(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_kv(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value))
         self.conn.commit()
 
     def get_chat(self, chat_id: str) -> sqlite3.Row | None:
