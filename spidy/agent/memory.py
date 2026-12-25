@@ -19,6 +19,8 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
+from datetime import datetime, timedelta, timezone
+
 from ..state import utcnow
 
 SCHEMA = """
@@ -278,6 +280,15 @@ class Memory:
         )
         self.conn.commit()
         return int(cur.lastrowid)
+
+    def reclaim_running(self, older_than_min: int = 10) -> int:
+        cur = self.conn.execute(
+            "UPDATE intents SET status='queued', started_at=NULL "
+            "WHERE status='running' AND (started_at IS NULL OR started_at < ?)",
+            ((datetime.now(timezone.utc) - timedelta(minutes=older_than_min))
+             .isoformat(timespec="seconds"),))
+        self.conn.commit()
+        return cur.rowcount or 0
 
     def next_intent(self) -> Intent | None:
         row = self.conn.execute(
