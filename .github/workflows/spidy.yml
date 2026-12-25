@@ -30,9 +30,9 @@ jobs:
       - name: Restore state
         run: |
           mkdir -p state
-          git fetch origin state:state 2>/dev/null || true
-          if git show-ref --verify --quiet refs/heads/state; then
-            git --work-tree=state checkout state -- . 2>/dev/null || true
+          git fetch origin state 2>/dev/null || true
+          if git rev-parse -q --verify refs/remotes/origin/state >/dev/null; then
+            git archive refs/remotes/origin/state state | tar -x
           fi
 
       - name: Run one tick
@@ -47,33 +47,46 @@ jobs:
           SPIDY_REPORT_BASE_URL: https://sidneycodes1.github.io/Spidy/r/
         run: python -m spidy.cron
 
+      # The DB and report pages live on their own branches, not in the working
+      # tree of main. Build commits with plumbing so nothing here touches main.
       - name: Save state back
         run: |
-          git config user.name "spidy-bot"
-          git config user.email "spidy@users.noreply.github.com"
-          [ -d state ] || exit 0
-          git fetch origin state:state 2>/dev/null || true
-          git add state || true
-          if git diff --cached --quiet; then echo "no state change"; exit 0; fi
-          git stash push -m spidy-state -- state
-          git checkout state 2>/dev/null || git checkout --orphan state
-          git stash pop || true
-          git add -A
-          git commit -m "state: $(date -u +%FT%TZ)" || true
-          git push origin state
+          git fetch origin state 2>/dev/null || true
+          IF="$RUNNER_TEMP/state.index"; rm -f "$IF"
+          GIT_INDEX_FILE="$IF" git add -f -A state
+          TREE=$(GIT_INDEX_FILE="$IF" git write-tree); rm -f "$IF"
+          PARENT=$(git rev-parse -q --verify refs/remotes/origin/state || true)
+          if [ -n "$PARENT" ] && [ "$(git rev-parse -q --verify "$PARENT^{tree}")" = "$TREE" ]; then
+            echo "no state change"; exit 0
+          fi
+          if [ -n "$PARENT" ]; then
+            COMMIT=$(git commit-tree "$TREE" -p "$PARENT" -m "state: $(date -u +%FT%TZ)")
+          else
+            COMMIT=$(git commit-tree "$TREE" -m "state: $(date -u +%FT%TZ)")
+          fi
+          git push origin "$COMMIT:refs/heads/state"
 
       - name: Publish reports to gh-pages
         run: |
-          [ -d state/r ] || exit 0
-          if [ -z "$(ls -A state/r 2>/dev/null)" ]; then echo "no reports"; exit 0; fi
-          git config user.name "spidy-bot"
-          git config user.email "spidy@users.noreply.github.com"
-          git fetch origin gh-pages:gh-pages 2>/dev/null || true
-          git checkout gh-pages 2>/dev/null || git checkout --orphan gh-pages
-          git rm -rf --cached . >/dev/null 2>&1 || true
-          mkdir -p r
-          cp -f state/r/*.html r/ 2>/dev/null || git checkout state -- state/r 2>/dev/null || true
-          git add r
-          git diff --cached --quiet && { echo "no report change"; exit 0; }
-          git commit -m "reports: $(date -u +%FT%TZ)" || true
-          git push origin gh-pages
+          if ! ls state/r/*.html >/dev/null 2>&1; then echo "no reports"; exit 0; fi
+          git fetch origin "+refs/heads/gh-pages:refs/remotes/origin/gh-pages" 2>/dev/null || true
+          OUT="$RUNNER_TEMP/gh-pages"; rm -rf "$OUT"
+          if git rev-parse -q --verify refs/remotes/origin/gh-pages >/dev/null; then
+            git worktree add -q --detach "$OUT" refs/remotes/origin/gh-pages
+          else
+            git worktree add -q --detach "$OUT"
+            git -C "$OUT" checkout -q --orphan gh-pages
+            git -C "$OUT" rm -rf -q --cached . || true
+          fi
+          mkdir -p "$OUT/r"
+          cp -f state/r/*.html "$OUT/r/"
+          printf '<!doctype html><meta charset=utf-8><title>Spidy reports</title><p>Spidy change reports.' > "$OUT/index.html"
+          git -C "$OUT" add index.html r
+          if git -C "$OUT" diff --cached --quiet; then echo "no report change"; git worktree remove --force "$OUT"; exit 0; fi
+          git -C "$OUT" -c user.name="spidy-bot" -c user.email="spidy@users.noreply.github.com" \
+            commit -q -m "reports: $(date -u +%FT%TZ)"
+          git -C "$OUT" push -q origin HEAD:refs/heads/gh-pages
+          git worktree remove --force "$OUT"
+
+      - name: Tests
+        run: pip install -e ".[dev]" && pytest -q
