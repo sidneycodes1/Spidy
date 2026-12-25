@@ -66,7 +66,9 @@ class Item:
 
     @property
     def title_hash(self) -> str:
-        return hashlib.sha256((self.title or "").encode("utf-8", "replace")).hexdigest()[:32]
+        """Title AND summary: an edited description under the same id is a change too."""
+        blob = (self.title or "") + "\x1e" + (self.summary or "")
+        return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()[:32]
 
 
 @dataclass
@@ -89,7 +91,7 @@ class Extracted:
             for it in sorted(self.items, key=lambda i: i.id):
                 h.update(it.id.encode())
                 h.update(b"\x00")
-                h.update((it.title or "").encode())
+                h.update(it.title_hash.encode())   # title + summary
                 h.update(b"\x1e")
         elif self.kind == "number":
             h.update(repr(self.number).encode())
@@ -110,15 +112,22 @@ class Extracted:
 # recipes
 # ---------------------------------------------------------------------------
 
+_RECIPE_NAME = re.compile(r"^[A-Za-z0-9_-]+(\.yaml)?$")
+
+
 def load_recipe(name: str | None) -> dict[str, Any]:
     if not name:
         return {}
-    p = RECIPES_DIR / f"{name}.yaml" if not name.endswith(".yaml") else RECIPES_DIR / name
+    if not _RECIPE_NAME.match(name):
+        log.warning("bad recipe name: %r", name)
+        return {}
+    p = RECIPES_DIR / (name if name.endswith(".yaml") else f"{name}.yaml")
     if not p.exists():
         log.warning("recipe not found: %s", p)
         return {}
     with p.open(encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        data = yaml.safe_load(f) or {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_recipe(name: str, recipe: dict[str, Any]) -> Path:
@@ -240,7 +249,10 @@ def extract_article(body: str, recipe: dict[str, Any] | None = None, base_url: s
         txt = tf_extract(str(soup)) or ""
     except Exception:  # noqa: BLE001
         txt = soup.get_text("\n", strip=True)
-    return Extracted(kind="article", text=norm_text(txt))
+    # keep block newlines: diff_text compares line by line, so collapsing the
+    # whole article onto one line makes every small edit look like noise.
+    lines = [norm_text(ln) for ln in txt.splitlines()]
+    return Extracted(kind="article", text="\n".join(ln for ln in lines if ln))
 
 
 # ---------------------------------------------------------------------------

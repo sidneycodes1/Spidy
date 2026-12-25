@@ -48,8 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--interval", type=int, default=None)
     a.add_argument("--filter", dest="filter_prompt", default=None)
     a.add_argument("--threshold", type=float, default=None)
+    a.add_argument("--recipe", default=None, help="recipe name from recipes/ (list/number sources)")
     a.add_argument("--render", action="store_true")
     sub.add_parser("list")
+    b = sub.add_parser("bot")
+    b.add_argument("--once", action="store_true", help="one tick and exit (what Actions runs)")
     r = sub.add_parser("run")
     r.add_argument("--dry", action="store_true")
     r.add_argument("--only", type=int)
@@ -58,11 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("pause", "resume", "remove", "report"):
         s = sub.add_parser(name)
         s.add_argument("id", type=int)
-    sub.add_parser("bot")
 
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # URLs carry tokens/keys
     cfg = load_config()
     cfg.ensure_dirs()
     state = State(cfg.db_path)
@@ -78,7 +81,12 @@ def main(argv: list[str] | None = None) -> int:
             kind = detect_kind(res.text, args.url)
             print(f"detected kind: {kind}")
         interval = args.interval or cfg.default_interval_min
-        sid = state.add_source(args.url, kind, interval, None, args.render,
+        if args.recipe:
+            from .extract import load_recipe
+            if not load_recipe(args.recipe):
+                print(f"recipe not found: {args.recipe} — see recipes/")
+                return 1
+        sid = state.add_source(args.url, kind, interval, args.recipe, args.render,
                                args.filter_prompt, args.threshold)
         print(f"added source {sid}: {args.url} ({kind}, every {interval} min)")
         return 0
@@ -135,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "bot":
+        if args.once:
+            from .cron import main as cron_main
+            return cron_main()
         from .bot import run_bot
         run_bot(cfg, state)
         return 0
