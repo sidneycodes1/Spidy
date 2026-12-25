@@ -95,13 +95,36 @@ class StealthFetcher:
             self._cffi = curl_requests
         except Exception:  # noqa: BLE001
             self._cffi = None
+        self._robots: dict[str, object] = {}
+
+    # ---- robots.txt: the agent is polite too ----------------------------
+    def allowed(self, url: str) -> bool:
+        """robots.txt for the crawl user agent ('*'), cached per scheme://host.
+        A missing or unreachable robots.txt allows everything, as on the web."""
+        from urllib.robotparser import RobotFileParser
+        p = urlparse(url)
+        base = f"{p.scheme}://{p.netloc}"
+        if base not in self._robots:
+            rp = RobotFileParser()
+            try:
+                r = httpx.get(base + "/robots.txt", timeout=10,
+                              headers={"User-Agent": self._headers().get("User-Agent", "*")})
+                rp.parse(r.text.splitlines() if r.status_code == 200 else [])
+            except Exception as e:  # noqa: BLE001
+                log.debug("robots fetch failed for %s: %s", base, e)
+                rp.parse([])
+            self._robots[base] = rp
+        try:
+            return self._robots[base].can_fetch("*", url)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            return True
 
     # ---- per-host politeness -------------------------------------------
     def _wait(self, host: str) -> None:
         lock = self._locks.setdefault(host, threading.Lock())
         with lock:
             base = self.cfg.per_host_min_delay_s
-            delay = base * random.uniform(0.7, 1.4)
+            delay = base * random.uniform(1.0, 1.4)   # never faster than the promised 5s
             last = self._last_hit.get(host, 0.0)
             wait = delay - (time.monotonic() - last)
             if wait > 0:
@@ -183,6 +206,7 @@ class StealthFetcher:
             return StealthResult(status=0, url=url, used="none", blocked=True,
                                  note="playwright not installed: pip install 'spidy[render]' "
                                       "&& playwright install chromium")
+        self._wait(urlparse(url).netloc.lower())   # a browser visit is still a request
         t0 = time.monotonic()
         try:
             with sync_playwright() as pw:
@@ -229,6 +253,9 @@ class StealthFetcher:
     # ---- public --------------------------------------------------------
     def fetch(self, url: str, referer: str | None = None, allow_browser: bool = True,
               force_browser: bool = False) -> StealthResult:
+        if not self.allowed(url):
+            return StealthResult(status=0, url=url, used="none", blocked=False,
+                                 note="blocked by robots.txt")
         if force_browser:
             return self._browser(url)
 
