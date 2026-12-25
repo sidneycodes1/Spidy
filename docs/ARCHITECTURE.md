@@ -36,15 +36,22 @@ Rules:
 ## 3. State — one SQLite file
 
 ```
-sources(id, url, kind, recipe, interval_min, render, filter_prompt, threshold, paused, last_run, last_status, etag, last_modified)
+sources(id, url, kind, recipe, interval_min, render, filter_prompt, threshold, paused, last_run, last_status, last_error, fail_count, etag, last_modified, last_diff_hash)
 snapshots(source_id, fetched_at, content_hash, content_text, content_blob)   -- keep last 3
-items(source_id, item_id, title_hash, first_seen, last_alerted)
-reports(id, source_id, created_at, headline, summary, matched)
+items(source_id, item_id, title_hash, title, link, first_seen, last_alerted)
+alerts(id, source_id, created_at, headline, summary, matched, report_id, diff_hash, sent)
 budget(day, gemini_calls)
-chat(chat_id, step, draft_json)
+chat(chat_id, step, draft_json, updated_at)
+kv(key, value)                                   -- Telegram update offset, first /start
 ```
 
-GitHub Actions: db lives at state/spidy.db on a state branch, committed only when changed. Box: ~/.spidy/. Same schema.
+GitHub Actions: db lives at state/spidy.db on a state branch, committed only when changed
+(`git archive` to restore, `git commit-tree` from a temp index to save — `main` untouched).
+Box: ~/.spidy/. Same schema.
+
+`sent` on alerts: 0 until Telegram accepts the message; undelivered alerts are re-sent on the
+next tick. Off-topic alerts (Gemini relevant=false with a filter set) are stored with sent=1
+and never ping. Delivered alerts older than 14 days are pruned.
 
 ## 4. Bot setup flow
 
@@ -52,7 +59,7 @@ GitHub Actions: db lives at state/spidy.db on a state branch, committed only whe
 /start -> ask name -> ask link -> test-fetch and report what it found
        -> ask frequency -> ask filter prompt -> confirm -> saved
 ```
-Commands: /watch <link>, /list, /pause <id>, /resume <id>, /remove <id>, /status, /help. State machine in chat.step keyed by (step, input). Half-finished setup expires after 10 min. /cancel -> idle.
+Commands: /watch <link>, /list, /pause <id>, /resume <id>, /remove <id>, /status, /help. State machine in chat.step keyed by (step, input). Half-finished setup expires after 35 min (more than one Actions tick). /cancel -> idle.
 
 ## 5. Where it runs
 
@@ -70,7 +77,9 @@ Commands: /watch <link>, /list, /pause <id>, /resume <id>, /remove <id>, /status
 - Gemini never decides whether something changed; it only narrates.
 - A failed LLM call never drops an alert.
 - Every alert is one message, one link. No raw DOM in Telegram.
-- Source failing 3 runs in a row -> auto-paused, user told why.
+- Source failing 3 runs in a row -> auto-paused, user told why once. 404/410 pauses at once.
+- A delivered alert is only dropped from the retry queue when Telegram said ok.
+- `--dry` stores nothing at all (not last_run, not etag).
 
 ## 8. Build order
 

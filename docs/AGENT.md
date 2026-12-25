@@ -15,7 +15,7 @@ python -m spidy.agent memory          # what it knows, in words
 python -m spidy.agent assets          # everything discovered
 python -m spidy.agent coverage        # what has not been tried yet
 python -m spidy.agent status
-python -m spidy.agent scan <host>     # read-only nmap/whatweb/curl, if installed
+python -m spidy.agent scan <host>     # read-only nmap/whatweb/curl/openssl, if installed
 python -m spidy.agent fetch <url> [--browser]
 ```
 
@@ -97,7 +97,8 @@ And the classic cause of garbled content: `Accept-Encoding: br` needs the
 `agent/sandbox.py` runs read-only external tools when they exist, in a scratch
 temp directory, stripped env, hard timeout, output capped:
 
-- `curl_headers`, `openssl_cert` — always possible if curl/openssl exist
+- `curl_headers`, `openssl_cert` — always possible if curl/openssl exist (argv lists, no shell;
+  targets validated to hostnames/IPs)
 - `whatweb` — when installed; tech fingerprinting
 - `nmap_top` — 20 common ports, `-Pn -T4`; read-only
 
@@ -114,3 +115,16 @@ network). Missing tools are reported, not silently installed.
   TLS cert chains — that is a new worker each, same pattern: intent → tool →
   observation → memory.
 - Email the site owner if a scan is heavy; one host, a few requests, 5 s apart.
+
+## Politeness, corrected
+
+`StealthFetcher.allowed()` checks robots.txt (1-hour cache, `*` user agent) before every
+request; a 401/403 on robots.txt is treated as "stay out". The per-host delay never goes
+below `per_host_min_delay_s` (jitter is upward only), and the headless-browser fallback
+waits its turn like any other request. A blocked fetch is retried in the browser at most once.
+
+## Planner housekeeping
+
+Intents left `running` by a crashed process are reclaimed at the start of the next
+`investigate`. A failed probe marks coverage, so the gap planner does not re-queue the same
+dead URL forever. Targets without a scheme get `https://`. Recipes must be `[A-Za-z0-9_-]+`.
