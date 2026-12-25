@@ -13,6 +13,7 @@ installed silently.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,10 +27,19 @@ TOOLS = {
     "nmap_top": lambda t: ["nmap", "-T4", "--top-ports", "20", "-Pn", t],
     "whatweb": lambda t: ["whatweb", "--no-errors", "--color=never", t],
     "curl_headers": lambda t: ["curl", "-sSI", "--max-time", "15", t],
-    "openssl_cert": lambda t: ["bash", "-c",
-        f"echo | timeout 10 openssl s_client -connect {t}:443 -servername {t} 2>/dev/null "
-        f"| openssl x509 -noout -subject -issuer -dates 2>/dev/null"],
+    # argv list, never a shell string: the target cannot inject a command.
+    "openssl_cert": lambda t: ["openssl", "s_client", "-connect", f"{t}:443", "-servername", t],
 }
+
+# hostname, IPv4 or IPv6 literal only — no spaces, no shell metacharacters.
+_HOST_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,253}$")
+
+
+def clean_target(target: str) -> str:
+    t = (target or "").strip()
+    if not _HOST_RE.match(t) or t.startswith("-"):
+        raise ValueError(f"bad scan target: {target!r}")
+    return t
 
 
 @dataclass
@@ -62,6 +72,10 @@ class Sandbox:
         argv_fn = TOOLS.get(tool_name)
         if not argv_fn:
             return ToolResult(tool_name, False, "", f"unknown tool {tool_name}")
+        try:
+            target = clean_target(target)
+        except ValueError as e:
+            return ToolResult(tool_name, False, "", str(e), 2, 0.0)
         argv = argv_fn(target)
         t0 = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="spidy-sandbox-") as tmp:
@@ -75,6 +89,7 @@ class Sandbox:
                     cmd = argv
                 p = subprocess.run(
                     cmd, capture_output=True, text=True, timeout=self.timeout,
+                    input="" if tool_name == "openssl_cert" else None,
                     cwd=tmp, env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                   "HOME": tmp, "LC_ALL": "C"},
                     errors="replace",

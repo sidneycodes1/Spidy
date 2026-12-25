@@ -20,12 +20,12 @@ def scan_host(agent, host: str, tools: tuple[str, ...] = ("curl_headers", "whatw
             continue
         res = box.run(t, host)
         body = res.output.strip() or res.error.strip()
-        agent.memory.observe(None, None, f"tool:{t}", body[:4000] or "no output")
         if res.ok and body:
-            from urllib.parse import urlparse  # noqa: F401
             a_id = agent.memory.ensure_asset(f"https://{host}", host, "host")
             agent.memory.observe(a_id, None, f"tool:{t}", body[:4000])
             agent.memory.remember(f"scan:{host}:{t}", "finding",
                                   f"{t} on {host}: {body[:400]}", importance=2, source=host)
+        else:
+            agent.memory.observe(None, None, f"tool:{t}", body[:4000] or "no output")
         lines.append(f"{t}: {'ok' if res.ok else 'failed'} ({res.seconds}s) {body[:200]}")
     return "\n".join(lines)
