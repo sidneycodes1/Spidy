@@ -58,6 +58,9 @@ class Workers:
         res = self.fetcher.fetch(url, allow_browser=True)
         if res.status == 0:
             self.memory.observe(None, intent.id, "fetch_error", res.note)
+            # mark it tried so the gap planner stops re-queueing the same dead URL
+            a_id = self.memory.ensure_asset(url, urlparse(url).netloc.lower(), "page")
+            self.memory.mark_coverage(a_id, "fetch", 0)
             return "failed", res.note or "no response"
         ctype = (res.headers or {}).get("content-type", "") if res.headers else ""
         title = None
@@ -72,8 +75,9 @@ class Workers:
         self.memory.observe(a_id, intent.id, "fetch",
                             {"status": res.status, "used": res.used, "blocked": res.blocked,
                              "title": title, "bytes": len(res.text or "")})
-        if res.blocked:
-            # try once more through the browser with a longer wait, then remember the wall
+        if res.blocked and res.used != "browser":
+            # fetch() already tried the browser if plain HTTP was blocked; only
+            # force it when the browser was not the thing that answered.
             b = self.fetcher.fetch(url, allow_browser=True, force_browser=True)
             if b.status and not b.blocked:
                 self._record(a_id, intent, b)
@@ -102,6 +106,8 @@ class Workers:
         url = intent.target or ""
         res = self.fetcher.fetch(url, allow_browser=False)
         if res.status == 0:
+            a_id = self.memory.ensure_asset(url, urlparse(url).netloc.lower(), "page")
+            self.memory.mark_coverage(a_id, "headers", 0)
             return "failed", res.note or "no response"
         h = probes.headers_of(res)
         tech = probes.detect_tech(res.status, h, res.text)
@@ -151,6 +157,8 @@ class Workers:
         return "done", f"{len(found)} public paths on {base}"
 
     def _feed(self, intent: Intent):
+        # a feed is read and parsed like a fetch; workers/fetch already records
+        # everything. Kept as its own kind for the planner.
         return self._fetch(intent)
 
     def _summarise(self, intent: Intent):
