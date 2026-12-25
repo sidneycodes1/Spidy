@@ -1,0 +1,12 @@
+# Example recipe: a list page (headlines).
+# Copy to recipes/<site>.yaml, adjust selectors, then:
+#   spidy add <url> --kind list  (with the recipe saved under the site's name)
+# The selectors are CSS. `strip_selectors` removes noise before anything else.
+item_selector: "article a.headline"
+title_selector: "h2 a"
+link_selector: ""
+date_selector: "time"
+strip_selectors:
+  - "nav"
+  - "footer"
+  - ".ad-slot"

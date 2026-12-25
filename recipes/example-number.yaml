@@ -1,0 +1,3 @@
+# Example recipe: one number (a price, an index).
+# Alerts only when the value moves by at least `threshold`.
+number_selector: "#price"
