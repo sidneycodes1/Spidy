@@ -26,6 +26,16 @@ from .memory import Intent, Memory
 log = logging.getLogger("spidy.agent.planner")
 
 
+def normalise_target(target: str) -> str:
+    """'example.com/x' -> 'https://example.com/x'; keeps a scheme that is there."""
+    t = (target or "").strip()
+    if not t.startswith(("http://", "https://")):
+        t = "https://" + t.lstrip("/")
+    if not urlparse(t).netloc:
+        raise ValueError(f"not a web address: {target!r}")
+    return t
+
+
 class Planner:
     def __init__(self, memory: Memory, max_depth: int = 2, fanout: int = 5):
         self.memory = memory
@@ -35,6 +45,7 @@ class Planner:
     # ---- seed ----------------------------------------------------------
     def seed(self, target: str, goal: str | None = None) -> int:
         """Turn a target the user gave us into the first intents."""
+        target = normalise_target(target)
         host = urlparse(target).netloc.lower()
         a_id = self.memory.ensure_asset(target, host, "host")
         self.memory.add_intent(
@@ -42,7 +53,8 @@ class Planner:
         self.memory.add_intent(
             f"read headers of {target}", target, "headers", priority=4, depth=0)
         self.memory.add_intent(
-            f"probe public paths on {host}", f"https://{host}", "paths", priority=3, depth=0)
+            f"probe public paths on {host}", f"{urlparse(target).scheme}://{host}", "paths",
+            priority=3, depth=0)
         self.memory.remember(
             f"asset:{a_id}", "fact", f"target {target} given by the user", importance=3, source=target)
         return a_id

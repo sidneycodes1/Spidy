@@ -53,6 +53,9 @@ class Agent:
     def investigate(self, target: str, goal: str | None = None,
                     use_llm_choice: bool = False) -> AgentReport:
         rep = AgentReport(target=target)
+        # intents left 'running' by a crash in an earlier process are reclaimed,
+        # or they sit in the queue forever.
+        self.memory.reclaim_running()
         self.planner.seed(target, goal)
         started = time.monotonic()
         done = 0
@@ -86,10 +89,12 @@ class Agent:
     def note_change(self, source_url: str, headline: str, summary: str,
                     relevant: bool = True) -> None:
         """Every alert the watcher sends is also a memory with its source."""
+        import hashlib
         from urllib.parse import urlparse
         host = urlparse(source_url).netloc.lower()
+        key = hashlib.sha256(f"{host}|{headline}".encode("utf-8", "replace")).hexdigest()[:12]
         self.memory.remember(
-            f"change:{host}:{abs(hash(headline)) % 100000}",
+            f"change:{host}:{key}",
             "finding",
             f"{headline} — {summary}".strip(),
             importance=3 if relevant else 1,
