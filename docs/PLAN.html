@@ -21,10 +21,11 @@
 <p class="sub">Product plan — 25 December 2026. Design of the machine: ARCHITECTURE.md.</p>
 <h2>What it does</h2>
 <p>You talk to a Telegram bot. It asks a handful of setup questions, then watches whatever you told it to watch. When something changes, you get one short message — headline, three-line summary, a link to a plain white page with the full report. Nothing else.</p>
-<h2>Build state (v0.1)</h2>
+<h2>Build state (v0.3)</h2>
 <ul>
-<li><b>Built:</b> fetch, extract (feed / list / article / number), diff with noise guard, SQLite state, Gemini narrator with raw fallback, white report pages, CLI, Telegram bot setup flow, GitHub Actions timer with state on a branch and reports to gh-pages.</li>
-<li><b>Next:</b> repo secrets (Telegram token, Gemini key, owner chat id), first sources, then watch it for a few days and tune.</li>
+<li><b>Built:</b> fetch, extract (feed / list / article / number), diff with noise guard, SQLite state, Gemini narrator with raw fallback, white report pages, CLI, Telegram bot setup flow, GitHub Actions timer with state on a branch and reports to gh-pages, plus the investigation agent (memory, planner, workers, graphs, sandbox, stealth fetching).</li>
+<li><b>Hardened (25 Dec):</b> Actions state/report plumbing fixed; undelivered alerts retried; auto-pause notice; off-topic stored not sent; dry run stores nothing; 45 offline tests pinning the invariants.</li>
+<li><b>Next (owner):</b> repo secrets (Telegram token, Gemini key, owner chat id), Pages switched on, first sources — step by step in <code>docs/SETUP.md</code> — then watch it for a few days and tune.</li>
 </ul>
 <h2>Where GitHub fits</h2>
 <p>GitHub stores the code and runs it on a timer (Actions): free, every 15 minutes. A live chat bot with instant replies needs a machine that stays on — a small box at a cent or two an hour. Same code, one env var.</p>
