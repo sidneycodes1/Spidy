@@ -30,7 +30,9 @@ jobs:
       - name: Restore state
         run: |
           mkdir -p state
-          git fetch origin state 2>/dev/null || true
+          # checkout@v4 is a single-branch clone: a bare `git fetch origin state`
+          # only writes FETCH_HEAD, so name the refspec explicitly.
+          git fetch -q origin "+refs/heads/state:refs/remotes/origin/state" 2>/dev/null || true
           if git rev-parse -q --verify refs/remotes/origin/state >/dev/null; then
             git archive refs/remotes/origin/state state | tar -x
           fi
@@ -51,7 +53,7 @@ jobs:
       # tree of main. Build commits with plumbing so nothing here touches main.
       - name: Save state back
         run: |
-          git fetch origin state 2>/dev/null || true
+          git fetch -q origin "+refs/heads/state:refs/remotes/origin/state" 2>/dev/null || true
           IF="$RUNNER_TEMP/state.index"; rm -f "$IF"
           GIT_INDEX_FILE="$IF" git add -f -A state
           TREE=$(GIT_INDEX_FILE="$IF" git write-tree); rm -f "$IF"
