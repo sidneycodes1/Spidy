@@ -59,10 +59,12 @@ jobs:
           if [ -n "$PARENT" ] && [ "$(git rev-parse -q --verify "$PARENT^{tree}")" = "$TREE" ]; then
             echo "no state change"; exit 0
           fi
+          # commit-tree needs an author; the runner has no global git identity
+          GIT="-c user.name=spidy-bot -c user.email=spidy@users.noreply.github.com"
           if [ -n "$PARENT" ]; then
-            COMMIT=$(git commit-tree "$TREE" -p "$PARENT" -m "state: $(date -u +%FT%TZ)")
+            COMMIT=$(git $GIT commit-tree "$TREE" -p "$PARENT" -m "state: $(date -u +%FT%TZ)")
           else
-            COMMIT=$(git commit-tree "$TREE" -m "state: $(date -u +%FT%TZ)")
+            COMMIT=$(git $GIT commit-tree "$TREE" -m "state: $(date -u +%FT%TZ)")
           fi
           git push origin "$COMMIT:refs/heads/state"
 
